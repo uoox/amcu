@@ -113,23 +113,27 @@ READING
   snapshot as printed — after a *truncated* one, whatever fell past the cut
   counts as unseen, so [new] markers and --diff over-report until a complete
   snapshot re-baselines them.
-  `eval --js EXPR` runs JavaScript in the page and returns JSON. Pass a function
-  and `--ref` to receive the element. Use it for data the outline does not
-  carry (attribute values, computed text, full innerText).
+  `eval --js EXPR` runs JavaScript in the page's MAIN world without attaching
+  the debugger (no infobar; falls back to a brief debugger attach only when the
+  page's CSP forbids string compilation) and returns JSON. Pass a function and
+  `--ref` to receive the element. Use it for data the outline does not carry
+  (attribute values, computed text, full innerText).
   `screenshot` needs the tab to render. In amcu's own window that is handled
   invisibly (the tab is activated there, the window restored from minimised,
   never focused); a background tab in the *user's* window may produce nothing,
   and the error says what to do. Prefer snapshot; it needs no pixels.
   `console` and `network` show what the page logged and requested. Both attach
-  the debugger; console messages logged before that are replayed when the
-  browser still has them, network requests are recorded from then on.
+  the debugger and keep it attached until `detach`; console messages logged
+  before that are replayed when the browser still has them, network requests
+  are recorded from then on.
 
 ACTING
   Clicks, keys and drags are real input events delivered through the debugger
   protocol: pages cannot tell them from a user, and they work on tabs that are
-  not visible. The first such action attaches the debugger to the tab, and the
-  browser shows an infobar for as long as it stays attached. `detach` removes
-  it; the next action attaches again. This is the one visible side effect.
+  not visible. The first such action attaches the debugger to the tab (showing
+  Chrome's debugging infobar while attached), and it detaches automatically
+  after 12s idle (`console` and `network` keep it attached; `detach` removes it
+  at once; the next action attaches again).
   A click is refused when another element covers the target — usually a
   dialog, cookie banner or menu. Deal with the cover first; `--force` falls
   back to a JavaScript click, which some pages ignore.

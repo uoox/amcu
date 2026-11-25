@@ -1009,9 +1009,21 @@ const attaching = new Map();
 
 const CONSOLE_LIMIT = 1000;
 const NETWORK_LIMIT = 500;
+const IDLE_DETACH_MS = 12000;
+
+function touchAttached(tabId) {
+  const entry = attached.get(tabId);
+  if (!entry) return;
+  if (entry.idleTimer) { clearTimeout(entry.idleTimer); entry.idleTimer = null; }
+  if (entry.keepAttached || entry.dialog) return;
+  entry.idleTimer = setTimeout(() => {
+    const cur = attached.get(tabId);
+    if (cur && !cur.keepAttached && !cur.dialog) detach(tabId).catch(() => {});
+  }, IDLE_DETACH_MS);
+}
 
 async function ensureAttached(tabId) {
-  if (attached.has(tabId)) return attached.get(tabId);
+  if (attached.has(tabId)) { touchAttached(tabId); return attached.get(tabId); }
   if (attaching.has(tabId)) return attaching.get(tabId);
   const promise = (async () => {
     try {
@@ -1019,7 +1031,7 @@ async function ensureAttached(tabId) {
     } catch (error) {
       throw asBridgeError(error);
     }
-    const entry = { console: [], network: new Map(), networkOrder: [], dialog: null, attachedAt: Date.now() };
+    const entry = { console: [], network: new Map(), networkOrder: [], dialog: null, attachedAt: Date.now(), keepAttached: false, idleTimer: null };
     attached.set(tabId, entry);
     const send = (method, params) => chrome.debugger.sendCommand({ tabId }, method, params || {}).catch(() => {});
     await send('Page.enable');
@@ -1030,6 +1042,7 @@ async function ensureAttached(tabId) {
     // The page believes it has focus, so focus-dependent widgets behave as if
     // the user were there — required for typing into a background window.
     await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    touchAttached(tabId);
     return entry;
   })();
   attaching.set(tabId, promise);
@@ -1042,16 +1055,21 @@ async function ensureAttached(tabId) {
 
 async function cdp(tabId, method, params = {}, timeoutMs = 20000) {
   await ensureAttached(tabId);
+  touchAttached(tabId);
   const call = chrome.debugger.sendCommand({ tabId }, method, params);
   try {
     return await withTimeout(call, timeoutMs, method);
   } catch (error) {
     throw asBridgeError(error);
+  } finally {
+    touchAttached(tabId);
   }
 }
 
 async function detach(tabId) {
-  if (!attached.has(tabId)) return false;
+  const entry = attached.get(tabId);
+  if (!entry) return false;
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
   attached.delete(tabId);
   try {
     await chrome.debugger.detach({ tabId });
@@ -1060,12 +1078,52 @@ async function detach(tabId) {
 }
 
 chrome.debugger.onDetach.addListener(source => {
-  if (source.tabId !== undefined) attached.delete(source.tabId);
+  if (source.tabId !== undefined) {
+    const entry = attached.get(source.tabId);
+    if (entry && entry.idleTimer) clearTimeout(entry.idleTimer);
+    attached.delete(source.tabId);
+  }
 });
 
 chrome.tabs.onRemoved.addListener(tabId => {
+  const entry = attached.get(tabId);
+  if (entry && entry.idleTimer) clearTimeout(entry.idleTimer);
   attached.delete(tabId);
 });
+
+// Runs inside the page's MAIN world via chrome.scripting.executeScript so `eval`
+// neither attaches chrome.debugger nor raises Chrome's debugging infobar.
+function pageEvaluateMainWorld(source, tag) {
+  const element = tag ? document.querySelector(`[data-amcu-target="${tag}"]`) : undefined;
+  const pack = value => {
+    const type = value === null ? 'object' : typeof value;
+    if (value === undefined) return { ok: true, value: null, type: 'undefined' };
+    if (typeof value === 'number' && !Number.isFinite(value)) return { ok: true, value: String(value), type: 'number' };
+    if (value instanceof Element) return { ok: true, value: value.outerHTML.slice(0, 2000), type: 'node' };
+    try {
+      return { ok: true, value: JSON.parse(JSON.stringify(value)), type };
+    } catch (_) {
+      return { ok: true, value: String(value), type };
+    }
+  };
+  const failed = error => ({
+    ok: false,
+    error: String(error && error.message || error),
+    csp: error instanceof EvalError || /unsafe-eval|Content Security Policy|Refused to evaluate/i.test(String(error && error.message || error))
+  });
+  let fn;
+  try {
+    fn = new Function('element', `return (async () => { const __v = (${source}\n); return typeof __v === 'function' ? await __v(element) : __v; })()`);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) return failed(error);
+    try {
+      fn = new Function('element', `return (async () => { ${source}\n })()`);
+    } catch (inner) {
+      return failed(inner);
+    }
+  }
+  return Promise.resolve().then(() => fn(element)).then(pack, error => Object.assign(failed(error), { thrown: true }));
+}
 
 function formatRemoteObject(object) {
   if (!object) return '';
@@ -2491,50 +2549,87 @@ const handlers = {
   async evaluate(params) {
     const tab = await resolveTab(params, { acting: true });
     requireNoDialog(tab.id);
-    await ensureAttached(tab.id);
     const source = String(params.expression || '');
     if (!source.trim()) throw new BridgeError('invalid_argument', '--js is required');
     let contextId;
     let cleanup = null;
     let frameId = 0;
+    let tag = null;
     let elementLookup = 'undefined';
     if (params.ref) {
       const parsed = parseRef(params.ref);
       frameId = parsed.frameId;
-      const tag = nonce();
+      tag = nonce();
       await callFrame(tab.id, frameId, 'tag-element', { ref: parsed.local, nonce: tag });
       cleanup = () => callFrame(tab.id, frameId, 'tag-element', { ref: parsed.local, nonce: null }).catch(() => {});
       elementLookup = `document.querySelector('[data-amcu-target="${tag}"]')`;
     } else if (params.frame) {
       frameId = params.frame;
     }
-    if (frameId !== 0) contextId = await executionContextFor(tab.id, frameId);
-    // An expression (or a function to call with the element) first; if that
-    // does not parse, the text is taken as a function body that may `return`.
-    const asExpression = `(async () => { const element = ${elementLookup}; const __v = (${source}\n); return typeof __v === 'function' ? await __v(element) : __v; })()`;
-    const asBody = `(async () => { const element = ${elementLookup}; ${source}\n })()`;
     try {
-      const run = async expression => {
-        const evalParams = { expression, returnByValue: true, awaitPromise: true, userGesture: true, generatePreview: false };
-        if (contextId) evalParams.contextId = contextId;
-        const outcome = await cdpInput(tab.id, 'Runtime.evaluate', evalParams, params.timeoutMs || 30000);
-        return outcome.dialog ? { blockedDialog: outcome.dialog } : outcome.result;
-      };
-      let result = await run(asExpression);
-      if (result.blockedDialog) return { tab: tabSummary(tab), completed: false, verification: 'unverified', after: { dialog: result.blockedDialog }, reason: 'evaluation is suspended by a dialog; no value is available' };
-      if (result.exceptionDetails && /SyntaxError/.test(formatRemoteObject(result.exceptionDetails.exception) || result.exceptionDetails.text || '')) {
-        result = await run(asBody);
+      // Infobar-free path: run in the page's MAIN world via chrome.scripting.executeScript
+      // whenever the debugger isn't already attached. Only fall back to chrome.debugger if
+      // the page's Content-Security-Policy forbids `new Function` (`outcome.csp`).
+      if (!attached.has(tab.id)) {
+        let fallbackToDebugger = false;
+        try {
+          const injected = await withTimeout(chrome.scripting.executeScript({
+            target: { tabId: tab.id, frameIds: [frameId] }, world: 'MAIN', func: pageEvaluateMainWorld, args: [source, tag]
+          }), params.timeoutMs || 30000, 'evaluation');
+          const outcome = injected && injected[0] && injected[0].result;
+          if (outcome && typeof outcome === 'object' && 'ok' in outcome) {
+            if (outcome.ok) {
+              return { tab: tabSummary(tab), completed: true, value: outcome.value, type: outcome.type };
+            }
+            if (outcome.csp) {
+              fallbackToDebugger = true;
+            } else {
+              throw new BridgeError('page_error', `evaluation threw: ${outcome.error}`, [
+                'Pass an expression (`document.title`), a function (`el => el.textContent`, called with the --ref element), or statements ending in `return …`.'
+              ]);
+            }
+          } else {
+            fallbackToDebugger = true;
+          }
+        } catch (error) {
+          if (error instanceof BridgeError && (error.code === 'page_error' || error.code === 'timeout')) throw error;
+          fallbackToDebugger = true;
+        }
+        if (!fallbackToDebugger) return { tab: tabSummary(tab), completed: true, value: null, type: 'undefined' };
+      }
+
+      const detachAfter = !attached.has(tab.id);
+      await ensureAttached(tab.id);
+      try {
+        if (frameId !== 0) contextId = await executionContextFor(tab.id, frameId);
+        // An expression (or a function to call with the element) first; if that
+        // does not parse, the text is taken as a function body that may `return`.
+        const asExpression = `(async () => { const element = ${elementLookup}; const __v = (${source}\n); return typeof __v === 'function' ? await __v(element) : __v; })()`;
+        const asBody = `(async () => { const element = ${elementLookup}; ${source}\n })()`;
+        const run = async expression => {
+          const evalParams = { expression, returnByValue: true, awaitPromise: true, userGesture: true, generatePreview: false };
+          if (contextId) evalParams.contextId = contextId;
+          const outcome = await cdpInput(tab.id, 'Runtime.evaluate', evalParams, params.timeoutMs || 30000);
+          return outcome.dialog ? { blockedDialog: outcome.dialog } : outcome.result;
+        };
+        let result = await run(asExpression);
         if (result.blockedDialog) return { tab: tabSummary(tab), completed: false, verification: 'unverified', after: { dialog: result.blockedDialog }, reason: 'evaluation is suspended by a dialog; no value is available' };
+        if (result.exceptionDetails && /SyntaxError/.test(formatRemoteObject(result.exceptionDetails.exception) || result.exceptionDetails.text || '')) {
+          result = await run(asBody);
+          if (result.blockedDialog) return { tab: tabSummary(tab), completed: false, verification: 'unverified', after: { dialog: result.blockedDialog }, reason: 'evaluation is suspended by a dialog; no value is available' };
+        }
+        if (result.exceptionDetails) {
+          const details = result.exceptionDetails;
+          const text = details.exception ? formatRemoteObject(details.exception) : details.text;
+          throw new BridgeError('page_error', `evaluation threw: ${text}`, [
+            'Pass an expression (`document.title`), a function (`el => el.textContent`, called with the --ref element), or statements ending in `return …`.'
+          ]);
+        }
+        const value = result.result;
+        return { tab: tabSummary(tab), completed: true, value: value.value !== undefined ? value.value : (value.unserializableValue || value.description || null), type: value.type };
+      } finally {
+        if (detachAfter) detach(tab.id).catch(() => {});
       }
-      if (result.exceptionDetails) {
-        const details = result.exceptionDetails;
-        const text = details.exception ? formatRemoteObject(details.exception) : details.text;
-        throw new BridgeError('page_error', `evaluation threw: ${text}`, [
-          'Pass an expression (`document.title`), a function (`el => el.textContent`, called with the --ref element), or statements ending in `return …`.'
-        ]);
-      }
-      const value = result.result;
-      return { tab: tabSummary(tab), completed: true, value: value.value !== undefined ? value.value : (value.unserializableValue || value.description || null), type: value.type };
     } finally {
       // Cleanup uses the blocked renderer too: do not hold the CLI behind it.
       if (cleanup) cleanup();
@@ -2600,6 +2695,8 @@ const handlers = {
     const tab = await resolveTab(params);
     const fresh = !attached.has(tab.id);
     const entry = await ensureAttached(tab.id);
+    entry.keepAttached = true;
+    if (entry.idleTimer) { clearTimeout(entry.idleTimer); entry.idleTimer = null; }
     // Runtime.enable replays messages the page already logged; give them a beat to arrive.
     if (fresh) await sleep(300);
     let messages = entry.console.slice();
@@ -2615,6 +2712,8 @@ const handlers = {
     const tab = await resolveTab(params);
     const fresh = !attached.has(tab.id);
     const entry = await ensureAttached(tab.id);
+    entry.keepAttached = true;
+    if (entry.idleTimer) { clearTimeout(entry.idleTimer); entry.idleTimer = null; }
     const requests = entry.networkOrder.map(id => entry.network.get(id)).filter(Boolean);
     if (params.clear) { entry.network.clear(); entry.networkOrder.length = 0; }
     return { tab: tabSummary(tab), requests, since: entry.attachedAt, fresh };
