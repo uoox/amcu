@@ -75,17 +75,31 @@ public enum Responsibility {
     /// Whether `spawnSelfDisclaimed` can work on this system.
     public static var canDisclaim: Bool { setDisclaim != nil }
 
+    /// Marks `attr` so the spawned child answers for itself in TCC rather than
+    /// inheriting this process's responsible process.
+    @discardableResult
+    public static func disclaimSpawnAttr(_ attr: inout posix_spawnattr_t?) -> Bool {
+        guard let setDisclaim else { return false }
+        return setDisclaim(&attr, 1) == 0
+    }
+
     /// Re-runs this binary with responsibility disclaimed, so the child is its
     /// own TCC subject and its permission checks answer for the amcu binary
     /// itself rather than for the hosting terminal. Returns the child's stdout,
     /// or nil when the spawn is impossible or the child misbehaves.
     public static func spawnSelfDisclaimed(arguments: [String], timeout: TimeInterval = 5) -> Data? {
-        guard let setDisclaim else { return nil }
+        spawnDisclaimed(executablePath: executablePath, arguments: arguments, timeout: timeout)
+    }
+
+    /// Runs `executablePath` with responsibility disclaimed so TCC evaluates
+    /// that executable (or its enclosing `.app` bundle) as its own subject.
+    public static func spawnDisclaimed(executablePath path: String, arguments: [String], timeout: TimeInterval = 5) -> Data? {
+        guard setDisclaim != nil else { return nil }
 
         var attr: posix_spawnattr_t? = nil
         guard posix_spawnattr_init(&attr) == 0 else { return nil }
         defer { posix_spawnattr_destroy(&attr) }
-        guard setDisclaim(&attr, 1) == 0 else { return nil }
+        guard disclaimSpawnAttr(&attr) else { return nil }
 
         var fds: [Int32] = [0, 0]
         guard pipe(&fds) == 0 else { return nil }
@@ -98,7 +112,6 @@ public enum Responsibility {
         posix_spawn_file_actions_addclose(&actions, readEnd)
         posix_spawn_file_actions_addclose(&actions, writeEnd)
 
-        let path = executablePath
         var argv: [UnsafeMutablePointer<CChar>?] = ([path] + arguments).map { strdup($0) }
         argv.append(nil)
         defer { argv.forEach { free($0) } }

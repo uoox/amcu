@@ -343,7 +343,7 @@ enum Commands {
         guard flags.has("install") else { print(skillText); return }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let directory = flags.string("dir").map { URL(fileURLWithPath: $0) }
-            ?? home.appendingPathComponent(".claude/skills/amcu", isDirectory: true)
+            ?? home.appendingPathComponent(".agents/skills/amcu", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = directory.appendingPathComponent("SKILL.md")
         try Data((skillText + "\n").utf8).write(to: file, options: .atomic)
@@ -997,6 +997,10 @@ enum Commands {
         let browsers = BrowserClient.discover()
         let stage: StageStatus? = StageClient.isRunning() ? (try? StageClient.request("status", timeout: 5))?.status : nil
 
+        let stageAppProbe: PermissionProbe? = FileManager.default.fileExists(atPath: StageBundle.installedAppURL.path)
+            ? Permissions.bundleProbe(executablePath: StageBundle.installedExecutableURL.path)
+            : nil
+
         struct ResponsibleJSON: Encodable {
             let pid: Int32
             let name: String
@@ -1012,6 +1016,7 @@ enum Commands {
             let permissions: [PermissionState]
             let responsibleProcess: ResponsibleJSON?
             let selfPermissions: [PermissionState]?
+            let stageAppPermissions: PermissionProbe?
             let windowRouting: SelfCheckResult
             let axWindowIDs: Bool
             let osBuild: String
@@ -1026,6 +1031,7 @@ enum Commands {
             permissions: permissions,
             responsibleProcess: host.map { ResponsibleJSON(pid: $0.pid, name: $0.name, path: $0.path, isSelf: $0.isSelf) },
             selfPermissions: selfPermissions,
+            stageAppPermissions: stageAppProbe,
             windowRouting: check,
             axWindowIDs: AX.canResolveWindowID,
             osBuild: SelfCheck.osBuild,
@@ -1055,6 +1061,11 @@ enum Commands {
             } else if host?.isSelf != true {
                 lines.append("  [ ?] amcu itself: unknown — responsibility disclaim unavailable; only the host rows apply")
             }
+            if let stageAppProbe {
+                let both = stageAppProbe.accessibility && stageAppProbe.screenRecording
+                let detail = "accessibility=\(stageAppProbe.accessibility ? "ok" : "missing"), screen_recording=\(stageAppProbe.screenRecording ? "ok" : "missing") (counts when launched from Finder/Dock/Spotlight)"
+                lines.append("  [\(both ? "ok" : "  ")] stage_app (amcu Stage.app): \(detail)")
+            }
             lines.append("  [\(AX.canResolveWindowID ? "ok" : "  ")] ax window ids: \(AX.canResolveWindowID ? "resolvable" : "unavailable — background pointer events cannot be routed")")
             lines.append("  [\(check.usable ? "ok" : "  ")] background pointer delivery: \(check.summary)")
             if !check.usable {
@@ -1067,7 +1078,12 @@ enum Commands {
             }
             if let stage {
                 let bounds = stage.bounds
-                lines.append("  [ok] stage: display \(stage.displayID), \(Int(bounds.width))x\(Int(bounds.height)) at \(Int(bounds.x)),\(Int(bounds.y)), \(stage.windows.count) window\(stage.windows.count == 1 ? "" : "s") on it — `amcu stage status`")
+                let healthy = stage.accessibility && stage.screenRecording
+                var warnings: [String] = []
+                if !stage.accessibility { warnings.append("no Accessibility for \(stage.answersFor ?? "stage host")") }
+                if !stage.screenRecording { warnings.append("no Screen Recording for \(stage.answersFor ?? "stage host")") }
+                let warnSuffix = warnings.isEmpty ? "" : " (\(warnings.joined(separator: "; ")))"
+                lines.append("  [\(healthy ? "ok" : "  ")] stage: display \(stage.displayID), \(Int(bounds.width))x\(Int(bounds.height)) at \(Int(bounds.x)),\(Int(bounds.y)), \(stage.windows.count) window\(stage.windows.count == 1 ? "" : "s") on it\(warnSuffix) — `amcu stage status`")
             } else if let reason = VirtualDisplay.unavailableReason {
                 lines.append("  [  ] stage: unavailable on this system — \(reason)")
             } else {

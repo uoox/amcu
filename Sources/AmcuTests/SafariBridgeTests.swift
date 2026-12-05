@@ -150,6 +150,26 @@ func runSafariBridgeTests(_ t: Harness) {
         t.expectEqual(SafariInstall.Signer.adHoc.codesignArgument, "-", "ad-hoc signs with '-'")
         t.expect(SafariInstall.ownerSteps(developerID: false).first?.contains("Allow unsigned extensions") == true, "a locally signed build needs Allow unsigned extensions first")
         t.expect(SafariInstall.ownerSteps(developerID: true).allSatisfy { !$0.contains("Allow unsigned") }, "a Developer ID build skips that step")
+
+        t.expectEqual(
+            StageBundle.resolveSigner(identityListing: listing, explicitIdentity: nil, environment: [:], sourceCertificateSHA1: "cccc"),
+            .identity("CCCC"),
+            "stage bundle inherits the source binary's signing certificate SHA-1 when AMCU_SIGN_IDENTITY is absent"
+        )
+        t.expectEqual(
+            StageBundle.resolveSigner(identityListing: listing, explicitIdentity: nil, environment: ["AMCU_SIGN_IDENTITY": "Missing"], sourceCertificateSHA1: "CCCC"),
+            .identity("CCCC"),
+            "a stale AMCU_SIGN_IDENTITY falls back to the source binary's certificate before Developer ID or ad-hoc"
+        )
+        t.expectEqual(
+            StageBundle.resolveSigner(identityListing: listing, explicitIdentity: "AAA Local Signing", environment: [:], sourceCertificateSHA1: "AAAA"),
+            .identity("AAA Local Signing"),
+            "an explicit --sign flag wins over the source binary's certificate"
+        )
+        t.expect(
+            StageBundle.machOUUID(of: URL(fileURLWithPath: Responsibility.executablePath)) != nil,
+            "the running Mach-O binary exposes a non-nil LC_UUID for stage build comparison"
+        )
     }
 
     t.suite("safari doctor")

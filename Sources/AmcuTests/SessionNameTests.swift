@@ -4,7 +4,7 @@ import AmcuCore
 func runSessionNameTests(_ t: Harness) {
     t.suite("session name")
     do {
-        let host = ["AAA_SESSION": "s_35c8d0e9", "CLAUDE_CODE_SESSION_ID": "1995bd27-93da-402a-a0d8-de321c59d063"]
+        let host = ["AAA_SESSION": "s_35c8d0e9"]
 
         let explicit = SessionName.resolve(explicit: "mine", environment: host)
         t.expectEqual(explicit.name, "mine", "--session wins over every environment value")
@@ -14,11 +14,8 @@ func runSessionNameTests(_ t: Harness) {
         t.expectEqual(override.name, "pinned", "AMCU_SESSION wins over the host's session")
 
         let aaa = SessionName.resolve(explicit: nil, environment: host)
-        t.expectEqual(aaa.name, "s_35c8d0e9", "AAA_SESSION wins over the Claude Code session id")
+        t.expectEqual(aaa.name, "s_35c8d0e9", "AAA_SESSION is used when AMCU_SESSION is absent")
         t.expectEqual(aaa.source, "$AAA_SESSION", "the source names the variable")
-
-        let claude = SessionName.resolve(explicit: nil, environment: ["CLAUDE_CODE_SESSION_ID": "1995bd27-93da-402a-a0d8-de321c59d063"])
-        t.expectEqual(claude.name, "1995bd27-93da-402a-a0d8-de321c59d063", "a Claude Code session id is used as it is")
 
         let none = SessionName.resolve(explicit: nil, environment: [:])
         t.expectEqual(none.name, "default", "with no session anywhere the shared default remains")

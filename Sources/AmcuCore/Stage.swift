@@ -18,6 +18,22 @@ public enum Stage {
 
     public static let identity = VirtualDisplay.Identity(name: "amcu stage", vendorID: 0x616D, productID: 0x6375, serial: environment["AMCU_STAGE_SERIAL"].flatMap(UInt32.init) ?? 1)
 
+    /// True for the user's primary stage (not an isolated test stage using
+    /// `AMCU_STAGE_DIR` or `AMCU_STAGE_SERIAL`).
+    public static var isDefaultInstance: Bool {
+        (environment["AMCU_STAGE_DIR"] ?? "").isEmpty && identity.serial == 1
+    }
+
+    /// Default installed CLI path (`~/.local/bin/amcu`) when present, so a
+    /// stage started from Finder/Dock/Spotlight still watches the CLI for
+    /// upgrades.
+    public static var defaultCLIBinaryURL: URL? {
+        let candidate = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".local/bin/amcu")
+            .resolvingSymlinksInPath()
+        return FileManager.default.isExecutableFile(atPath: candidate.path) ? candidate : nil
+    }
+
     /// Default idle auto-exit duration (seconds); 0 means stay running.
     public static var idleExit: TimeInterval { Policy.current.stage.idleExit }
 
@@ -36,7 +52,7 @@ public enum Stage {
     /// streams, `amcu screenshot` run from the very same path hung in
     /// replayd (4 of 5 runs, and on after the streams stopped), while a copy
     /// anywhere else, even beside it, did not.
-    static var hostExecutableURL: URL { StageBundle.executableURL }
+    static var hostExecutableURL: URL { StageBundle.preferredExecutableURL }
     /// The display holder's record: its pid and display.
     public static var holderURL: URL { cacheDirectory.appendingPathComponent("stage-display.json") }
     static var holderExecutableURL: URL { cacheDirectory.appendingPathComponent("stage-display/amcu") }
@@ -191,7 +207,7 @@ public enum Stage {
     /// and the shell that ran it, with stderr going to the stage log.
     /// Responsibility is inherited, not disclaimed: it acts with the same
     /// permissions as the process that started it.
-    static func spawnDetached(_ arguments: [String]) throws -> pid_t {
+    static func spawnDetached(_ arguments: [String], disclaim: Bool = false) throws -> pid_t {
         try FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
@@ -206,6 +222,7 @@ public enum Stage {
         // the host's lock file kept the lock after the host left, and the
         // next host could not start.
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        if disclaim { _ = Responsibility.disclaimSpawnAttr(&attributes) }
         var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
         argv.append(nil)
         defer { argv.forEach { free($0) } }
@@ -598,7 +615,11 @@ public enum StageClient {
         guard FileManager.default.fileExists(atPath: appURL.path) else { return false }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-g", "-j", "-a", appURL.path, "--args", "stage", "serve", "--keep-alive"]
+        var args = ["-g", "-j", "-a", appURL.path, "--args", "stage", "serve", "--keep-alive"]
+        if let cli = Stage.defaultCLIBinaryURL {
+            args += ["--source", cli.path]
+        }
+        process.arguments = args
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return false }

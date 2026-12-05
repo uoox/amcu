@@ -83,6 +83,15 @@ final class StageApp: NSObject, NSWindowDelegate, NSMenuItemValidation {
                 self?.runtime.stopAndExit(reason: "closed from the stage window")
             }
         }
+        model.openScreenRecordingSettings = {
+            _ = CGRequestScreenCaptureAccess()
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        model.reloadStage = { [weak self] in
+            self?.runtime.relaunchForPermissions()
+        }
         model.selectionChanged = { [weak self] in
             self?.refresh()
             self?.runtime.tabsChanged()

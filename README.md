@@ -42,7 +42,7 @@ From source: `swift build -c release` (Command Line Tools are enough) and copy `
 
 ## Use
 
-`amcu skill --install` writes a SKILL.md into `~/.claude/skills/amcu` (or `--dir` for `.agent/skills` and other hosts) that tells agents amcu **is** the computer-use and browser-use tool on this machine and comes before any other automation path. The guide (`amcu guide`, `amcu browser guide`) ships inside the binary and is the authoritative usage contract; a CLAUDE.md line is enough: *use `amcu` for desktop apps and `amcu browser` for web pages; run `amcu guide` first.*
+`amcu skill --install` writes a SKILL.md into `~/.agents/skills/amcu` (or `--dir` for other hosts) that tells agents amcu **is** the computer-use and browser-use tool on this machine and comes before any other automation path. The guide (`amcu guide`, `amcu browser guide`) ships inside the binary and is the authoritative usage contract; a CLAUDE.md line is enough: *use `amcu` for desktop apps and `amcu browser` for web pages; run `amcu guide` first.*
 
 ```bash
 amcu apps --recent                          # running apps, plus recently used ones with bundle ids

@@ -40,6 +40,7 @@ final class StageViewModel: ObservableObject {
         var onStage = 0
         var held = 0
         var keepAlive = false
+        var canReloadInPlace = false
     }
 
     static let leftKey = "amcu.stage.tabsOnLeft"
@@ -76,6 +77,8 @@ final class StageViewModel: ObservableObject {
     var handBackAll: () -> Void = {}
     var releaseAll: () -> Void = {}
     var closeStage: () -> Void = {}
+    var openScreenRecordingSettings: () -> Void = {}
+    var reloadStage: () -> Void = {}
     var selectionChanged: () -> Void = {}
     var layoutChanged: () -> Void = {}
     var refreshCandidates: () -> Void = {}
@@ -126,7 +129,8 @@ final class StageViewModel: ObservableObject {
             following: status.following.map(\.app),
             onStage: status.windows.count,
             held: status.takenOver.count,
-            keepAlive: status.keepAlive
+            keepAlive: status.keepAlive,
+            canReloadInPlace: status.holderPID != nil
         )
         if summary != self.summary { self.summary = summary }
     }
@@ -731,8 +735,13 @@ private struct StagePane: View {
                     Divider()
                 }
                 if !model.summary.screenRecording {
-                    StagePermissionBanner(answersFor: model.summary.answersFor)
-                        .padding([.horizontal, .top], 12)
+                    StagePermissionBanner(
+                        answersFor: model.summary.answersFor,
+                        canReload: model.summary.canReloadInPlace,
+                        onOpenSettings: model.openScreenRecordingSettings,
+                        onReload: model.reloadStage
+                    )
+                    .padding([.horizontal, .top], 12)
                 }
                 if let ask = card.ask {
                     StageAskBanner(ask: ask, held: model.isHeld(CGWindowID(ask.windowID)), model: model)
@@ -766,8 +775,13 @@ private struct StagePane: View {
                         .background(StageDragArea())
                 }
                 if !model.summary.screenRecording {
-                    StagePermissionBanner(answersFor: model.summary.answersFor)
-                        .padding([.horizontal, .top], 12)
+                    StagePermissionBanner(
+                        answersFor: model.summary.answersFor,
+                        canReload: model.summary.canReloadInPlace,
+                        onOpenSettings: model.openScreenRecordingSettings,
+                        onReload: model.reloadStage
+                    )
+                    .padding([.horizontal, .top], 12)
                 }
                 StageEmpty(onAddWindows: model.openPicker)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1580,15 +1594,25 @@ private struct StageEmpty: View {
 
 private struct StagePermissionBanner: View {
     let answersFor: String?
+    let canReload: Bool
+    let onOpenSettings: () -> Void
+    let onReload: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .center, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.yellow)
             Text(t("\(answersFor ?? "The host application") has no Screen Recording permission, so window pictures and titles are hidden.",
                    "\(answersFor ?? "宿主程序") 没有屏幕录制权限，看不到窗口画面和标题。"))
                 .font(.system(size: 12))
                 .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            Button(t("Open Settings…", "打开设置…"), action: onOpenSettings)
+                .buttonStyle(StageCapsuleButton(prominent: false))
+            if canReload {
+                Button(t("Reload Stage", "重新载入"), action: onReload)
+                    .buttonStyle(StageCapsuleButton(prominent: true))
+            }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)

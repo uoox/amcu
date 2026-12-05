@@ -223,7 +223,7 @@ public enum SafariInstall {
         }
 
         let listing = (try? run("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"]).output) ?? ""
-        let signer = chooseSigner(identityListing: listing, requested: ProcessInfo.processInfo.environment["AMCU_SIGN_IDENTITY"])
+        let signer = StageBundle.resolveSigner(identityListing: listing, sourceCertificateSHA1: StageBundle.signingCertificateSHA1(of: source))
         let entitlements = staging.appendingPathComponent("Contents/appex.entitlements")
         try writePlist(appexEntitlements, to: entitlements)
         var signArgs = ["--force", "--sign", signer.codesignArgument]

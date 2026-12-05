@@ -179,7 +179,7 @@ public struct StageActivity: Codable, Sendable, Equatable, Identifiable {
         }.joined()
     }
 
-    /// A Claude Code session id is a UUID; its first block tells sessions apart.
+    /// A UUID session id's first block tells sessions apart.
     public static func sessionLabel(_ session: String) -> String {
         if session.count == 36, session.filter({ $0 == "-" }).count == 4 { return String(session.prefix(8)) }
         return clip(session, 24)

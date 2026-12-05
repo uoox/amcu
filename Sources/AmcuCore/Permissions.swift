@@ -52,6 +52,14 @@ public enum Permissions {
         return try? JSONDecoder().decode(PermissionProbe.self, from: data)
     }
 
+    /// Probes the standalone TCC grants of another amcu bundle executable (such
+    /// as `~/Applications/amcu Stage.app/Contents/MacOS/amcu`).
+    public static func bundleProbe(executablePath: String) -> PermissionProbe? {
+        guard FileManager.default.isExecutableFile(atPath: executablePath),
+              let data = Responsibility.spawnDisclaimed(executablePath: executablePath, arguments: ["__permission-probe"]) else { return nil }
+        return try? JSONDecoder().decode(PermissionProbe.self, from: data)
+    }
+
     /// The runtime-effective states, with the grant target named when known:
     /// "enable dinotty" beats "enable the application running amcu" — the
     /// vague phrasing is exactly what sends people off to grant the amcu

@@ -29,28 +29,29 @@ public enum StageHost {
     private static func relaunchInsideBundle(pointSize: CGSize?, scale: Int?, source: String?, keepAlive: Bool?) {
         let origin = URL(fileURLWithPath: source ?? Responsibility.executablePath).resolvingSymlinksInPath()
         do {
-            var arguments = [try StageBundle.install(from: origin), "stage", "serve"]
-            if let source { arguments += ["--source", source] }
-            if let pointSize { arguments += ["--size", "\(Int(pointSize.width))x\(Int(pointSize.height))"] }
-            if let scale { arguments += ["--scale", String(scale)] }
-            if keepAlive == true { arguments.append("--keep-alive") }
-            _ = try Stage.spawnDetached(arguments)
-            exit(0)
-        } catch {
-            StageRuntime.log("could not start from the stage app at \(StageBundle.appURL.path) (\((error as? AmcuError)?.message ?? String(describing: error))); carrying on outside it")
-        }
+        let isSelf = Responsibility.current()?.isSelf == true
+        var arguments = [try StageBundle.install(from: origin), "stage", "serve"]
+        if let source { arguments += ["--source", source] }
+        if let pointSize { arguments += ["--size", "\(Int(pointSize.width))x\(Int(pointSize.height))"] }
+        if let scale { arguments += ["--scale", String(scale)] }
+        if keepAlive == true { arguments.append("--keep-alive") }
+        _ = try Stage.spawnDetached(arguments, disclaim: isSelf)
+        exit(0)
+    } catch {
+        StageRuntime.log("could not start from the stage app at \(StageBundle.preferredAppURL.path) (\((error as? AmcuError)?.message ?? String(describing: error))); carrying on outside it")
     }
+}
 
-    public static var isRunningAsApp: Bool { StageBundle.isCurrentProcessInside }
+public static var isRunningAsApp: Bool { StageBundle.isCurrentProcessInside }
 
-    public static func launchedFromFinder() -> Never {
-        if StageClient.isRunning() {
-            _ = try? StageClient.request("show", StageParams(activate: true))
-            exit(0)
-        }
-        if AXIsProcessTrusted() {
-            run(pointSize: nil, scale: nil, source: nil, keepAlive: true, showOnStart: true)
-        }
+public static func launchedFromFinder() -> Never {
+    if StageClient.isRunning() {
+        _ = try? StageClient.request("show", StageParams(activate: true))
+        exit(0)
+    }
+    if AXIsProcessTrusted() {
+        run(pointSize: nil, scale: nil, source: Stage.defaultCLIBinaryURL?.path, keepAlive: true, showOnStart: true)
+    }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         app.applicationIconImage = StageIcon.image()
@@ -343,7 +344,14 @@ final class StageRuntime: NSObject, NSApplicationDelegate {
             ?? (Stage.idleExit <= 0)
         hotkeysEnabled = (UserDefaults.standard.object(forKey: Self.hotkeysKey) as? Bool)
             ?? Policy.current.stage.hotkeys
-        sourceStamp = source.flatMap(FileStamp.init(path:))
+        if let source, !StageBundle.sameBuild(URL(fileURLWithPath: source), URL(fileURLWithPath: Responsibility.executablePath)) {
+            // Started from an older standalone app while `~/.local/bin/amcu` is
+            // already newer: leave `sourceStamp` unset so `checkForUpgrade()`
+            // seamlessly hands over to the current binary once.
+            sourceStamp = nil
+        } else {
+            sourceStamp = source.flatMap(FileStamp.init(path:))
+        }
         do {
             listenFD = try RelaySockets.listenUnix(path: Stage.socketURL.path)
         } catch {
@@ -468,7 +476,10 @@ final class StageRuntime: NSObject, NSApplicationDelegate {
     }
 
     var answersFor: String? {
-        Responsibility.current().map { $0.isSelf ? "amcu" : $0.name }
+        Responsibility.current().map {
+            if $0.isSelf { return StageBundle.isCurrentProcessInside ? StageBundle.displayName : "amcu" }
+            return $0.name
+        }
     }
 
     func status(pruneFirst: Bool = true, onScreen: [[String: Any]]? = nil) -> StageStatus {
@@ -1710,13 +1721,32 @@ final class StageRuntime: NSObject, NSApplicationDelegate {
         }
         note("amcu at \(source) changed; a host from it takes the stage over (the display and its windows stay)")
         persist()
+        let isSelf = Responsibility.current()?.isSelf == true
+        var args = [executable, "stage", "serve", "--source", source]
+        if keepAlive { args.append("--keep-alive") }
         do {
-            _ = try Stage.spawnDetached([executable, "stage", "serve", "--source", source])
+            _ = try Stage.spawnDetached(args, disclaim: isSelf)
         } catch {
             note("the new stage host could not start: \((error as? AmcuError)?.message ?? String(describing: error)); this one carries on")
             sourceStamp = stamp
             return
         }
+        exitForHandover()
+    }
+
+    /// Re-spawns the stage host in place (keeping the virtual display and every
+    /// staged window via the display holder) so newly granted macOS Screen
+    /// Recording permission takes effect immediately.
+    func relaunchForPermissions() {
+        guard holder != nil else { return }
+        let origin = URL(fileURLWithPath: source ?? Responsibility.executablePath).resolvingSymlinksInPath()
+        let executable = (try? StageBundle.install(from: origin)) ?? Responsibility.executablePath
+        persist()
+        let isSelf = Responsibility.current()?.isSelf == true
+        var args = [executable, "stage", "serve"]
+        if let source { args += ["--source", source] }
+        if keepAlive { args.append("--keep-alive") }
+        guard (try? Stage.spawnDetached(args, disclaim: isSelf)) != nil else { return }
         exitForHandover()
     }
 

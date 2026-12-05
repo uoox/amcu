@@ -7,7 +7,7 @@ import Foundation
 /// shared "default", one agent's `click --element` landed in the window
 /// another agent had just scanned).
 public enum SessionName {
-    public static let environmentKeys = ["AMCU_SESSION", "AAA_SESSION", "CLAUDE_CODE_SESSION_ID"]
+    public static let environmentKeys = ["AMCU_SESSION", "AAA_SESSION"]
 
     public static func resolve(explicit: String?, environment: [String: String] = ProcessInfo.processInfo.environment) -> (name: String, source: String) {
         if let explicit, !explicit.isEmpty { return (explicit, "--session") }

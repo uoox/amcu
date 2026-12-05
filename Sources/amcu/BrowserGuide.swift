@@ -208,7 +208,7 @@ TABS, WINDOWS AND VISIBILITY
   and the staged window's previous tab comes back to the front. Do not open
   pages with `open URL` for a staged window: use `tab --new`.
   Each agent has its own session without asking (the same rule as desktop
-  commands: $AMCU_SESSION, else $AAA_SESSION or $CLAUDE_CODE_SESSION_ID),
+  commands: $AMCU_SESSION, else $AAA_SESSION),
   and so its own current tab; `--session NAME` splits further. Sessions
   share the default amcu window. With `tab --new --stage --profile X`, the
   profile gets a separate work window created unfocused on the stage itself.

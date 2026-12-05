@@ -26,8 +26,8 @@ THE NORMAL SEQUENCE
   3. Act by index: `amcu click --element 12`, `amcu set-value --element 7
      --value "..."`. Indices come from the most recent snapshot in the same
      session. Each agent has a session of its own without asking — taken
-     from $AMCU_SESSION, else the host's $AAA_SESSION or
-     $CLAUDE_CODE_SESSION_ID — so agents running side by side do not act
+     from $AMCU_SESSION, else the host's $AAA_SESSION — so agents
+     running side by side do not act
      on each other's snapshots; `amcu doctor` prints the one in effect.
      An `--element` action that also names `--app` is refused when the
      session's snapshot is of a different application.
